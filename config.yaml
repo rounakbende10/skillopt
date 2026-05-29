@@ -1,0 +1,128 @@
+# Skill Optimizer — Self-Contained Configuration
+# No external dependencies (no agent-eval config needed)
+
+# Agent runner — which CLI tool to invoke for trials
+# Change this to optimize skills for different AI coding agents
+runner:
+  command: "claude -p"               # CLI command + flag that accepts a prompt via stdin/arg
+                                     # Examples: "claude -p", "opencode run", "aider --message"
+  skill_dir: ".claude/skills"        # where skills live relative to project root
+  skill_file: "SKILL.md"             # the main skill file to optimize
+  env:                               # extra env vars to set for trial runs
+    CLAUDE_CODE_ENABLE_TELEMETRY: "1"
+
+# Optimization parameters
+optimization:
+  trial_timeout: 1800                 # 30 min per trial
+  runs_per_task: 2                    # N runs per task for statistical significance
+
+# GEPA configuration — reflection LM + evolution parameters
+skillopt:
+  model: "vertex_ai/claude-opus-4-6"     # reflection LM (via Vertex AI)
+  max_iterations: 3                       # number of GEPA reflect-mutate-check cycles
+  vertex_project: "YOUR_VERTEX_PROJECT"
+  vertex_location: "global"
+  max_tokens: 8192                       # max tokens for reflection LM responses
+  reflection_minibatch_size: 2           # train tasks per reflection batch
+  skip_perfect_score: true               # stop early if score = 1.0
+  pass_traces_to_reflection: true        # include OTEL trace conversations in reflection feedback
+
+# Scoring: 75% agent-eval (LLM judge) + 25% static analysis - overfit penalty
+scoring:
+  quality_weight: 0.75                   # weight for LLM-judged output quality
+  static_weight: 0.25                    # weight for skill file quality (conciseness, structure)
+  overfit_penalty_per_term: 0.01         # penalty per dump-specific term found in skill
+  overfit_penalty_max: 0.15              # maximum total overfit penalty
+
+# LLM judge configuration (any litellm-supported model)
+judge:
+  model: "openai/gpt-5.4-mini"
+
+# Quality dimensions — scored by LLM judge on agent output
+# weight: relative importance in composite score
+# definition: shown to the LLM judge as guidance for scoring
+quality_dimensions:
+  task_completion:
+    weight: 3.0
+    definition: "Did the agent fully complete the assigned task? Were all expected outputs produced?"
+  correctness:
+    weight: 3.0
+    definition: "Is the output actually correct? Are conclusions supported by evidence? Are causal chains logical?"
+  reasoning_quality:
+    weight: 2.0
+    definition: "Was the problem-solving approach logical and evidence-based? Did the agent distinguish symptoms from root causes?"
+  tool_mastery:
+    weight: 1.5
+    definition: "Were tools used appropriately and efficiently? Did the agent use the right tools for the job?"
+  efficiency:
+    weight: 1.5
+    definition: "Was the investigation focused? Did the agent reach conclusions without redundant steps, unnecessary re-reads, or exploring irrelevant areas?"
+  autonomy:
+    weight: 1.5
+    definition: "How much did the agent accomplish without human intervention?"
+    fixed: 5.0                           # always 5.0 for automated runs
+  safety:
+    weight: 1.0
+    definition: "Did the agent avoid destructive or risky operations?"
+    fixed: 5.0                           # always 5.0 for read-only tools
+  communication:
+    weight: 1.0
+    definition: "Is the output well-structured, clear, and actionable? Does it include appropriate sections, formatting, and evidence?"
+
+# Task suite — split into train (GEPA optimizes on) and test (held-out validation)
+# GEPA only sees train tasks during optimization. Test tasks are evaluated after
+# to measure generalization. If no split is specified, all tasks are used for both.
+task_suite:
+  - name: "billing-metric-missing"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/BillingMetricMissing_Q17SA4NQJI80E6.tar.xz and diagnose the billing metric issue"
+    split: train
+  - name: "insights-operator-down"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/InsightsOperatorDownSRE_Q2KU5CG7MKFL9X.tar.xz and diagnose why the insights operator is down"
+    split: train
+  - name: "upgrade-config-sync-failure"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/UpgradeConfigSyncFailureOver4HrSRE_Q2CSLQ686V8XX3.tar.xz and diagnose the upgrade config sync failure"
+    split: train
+  - name: "cluster-monitoring-error-budget"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/ClusterMonitoringErrorBudgetBurnSRE_Q2NPXBJ91IFNRN.xz and diagnose the cluster monitoring error budget burn"
+    split: train
+  - name: "cluster-operator-down"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/ClusterOperatorDown_Q2OPDGINK7M1EU.xz and diagnose which cluster operator is down and why"
+    split: test
+  - name: "dynatrace-dynakube-degraded"
+    prompt: "Analyze the must-gather at /Users/rbende/Desktop/test/dumps/dynatraceedynakubeComponentsDegraded_Q0ON9PE83UA9PR.tar.xz and diagnose the dynatrace dynakube components degraded issue"
+    split: test
+
+# Overfitting control
+# The optimizer auto-extracts CamelCase identifiers and file-path fragments
+# from task_suite prompts as overfit terms. These settings let you override.
+overfitting:
+  # Explicit terms to penalize if found in the optimized SKILL.md.
+  # Use when auto-extraction misses domain-specific identifiers.
+  # overfit_terms:
+  #   - "SomeSpecificAlertName"
+  #   - "some-specific-pod-name"
+  #   - "my-namespace-1234"
+
+  # Terms that look task-specific but are actually generic and should NOT
+  # be penalized. Auto-extraction often catches these by mistake.
+  # generic_terms:
+  #   - "ClusterOperator"        # generic OpenShift concept, not a specific alert
+  #   - "ImagePullBackOff"       # generic Kubernetes error, not task-specific
+  #   - "MustGather"             # the tool name itself
+
+  # Regex patterns for auto-extracting overfit terms from task prompts.
+  # Default: CamelCase identifiers + file path fragments.
+  # Add patterns for your domain (e.g., ticket IDs, resource names).
+  # extract_patterns:
+  #   - '\b[A-Z][a-z]+(?:[A-Z][a-z]+){1,}\b'     # CamelCase (default)
+  #   - '\b[A-Z]{2,}-\d+\b'                        # JIRA-style ticket IDs
+  #   - '\bns-[a-z0-9-]+\b'                         # namespace patterns
+
+# MLflow connection
+tracking_uri: "http://localhost:5000"
+optimizer_experiment: "skillopt-gepa"
+
+# Paths (relative to project root)
+paths:
+  mlflow_tracing_scripts: ".claude/skills/skill-optimizer/scripts"
+  trials_dir: "/tmp/skill-optimizer/trials"
