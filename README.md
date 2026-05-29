@@ -97,7 +97,7 @@ optimization:
 
 skillopt:
   model: "vertex_ai/claude-opus-4-6"
-  max_evals: 6                   # GEPA iterations
+  max_iterations: 6               # GEPA reflect-mutate-check cycles
   reflection_minibatch_size: 1   # train tasks per batch
 
 scoring:

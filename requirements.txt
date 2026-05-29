@@ -1,10 +1,8 @@
 gepa>=0.0.26
 dspy-ai>=2.0
 mlflow>=3.6
-openai>=1.0
 pyyaml>=6.0
 python-dotenv
-plotly>=5.0
 requests
 httpx
 litellm>=1.64

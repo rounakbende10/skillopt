@@ -26,6 +26,7 @@ def run_single_trial(args):
     env = os.environ.copy()
     if runner_env:
         env.update(runner_env)
+    env["TRIAL_ID"] = trial_id
 
     run_name = f"opt-{trial_id}"
     use_tracing = mlflow_url and not mlflow_url.startswith("sqlite:")
@@ -148,7 +149,7 @@ def main():
                 ))
 
         results = []
-        with ProcessPoolExecutor(max_workers=min(len(tasks), 6)) as executor:
+        with ProcessPoolExecutor(max_workers=min(len(trial_args), 6)) as executor:
             futures = {executor.submit(run_single_trial, a): a[0] for a in trial_args}
             for future in as_completed(futures):
                 try:

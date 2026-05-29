@@ -205,14 +205,16 @@ echo ""
 echo "Traces: ${MLFLOW_URL}/#/experiments/${EXPERIMENT_ID}"
 echo ""
 
-# ── Launch agent (blocks until session ends) ─────────────────────────────────
-# Remaining positional args (after flag parsing) are passed to the agent
+# ── Export TRIAL_ID for Claude Code SessionEnd hook ───────────────────────────
+export TRIAL_ID
+
+# ── Launch agent ──────────────────────────────────────────────────────────────
 ${AGENT_COMMAND} "$@"
 AGENT_EXIT=$?
 
-# ── Post-session: upload artifacts (agent-specific) ─────────────────────────
 echo ""
 echo "Session ended."
+# session_id is written by .claude/hooks/log-session-id.sh via SessionEnd hook
 
 if [ -f "${SCRIPT_DIR}/upload_artifacts.py" ] && [ "${AGENT_BASE}" = "claude" ]; then
     echo "Uploading artifacts to MLflow..."
