@@ -87,7 +87,6 @@ def build_reference_context(skill_path: Path) -> str:
 def _run_trials(
     candidate_skill_md: str,
     skill_name: str,
-    skill_dir: Path,
     project_root: Path,
     config: dict,
     verbose: bool = True,
@@ -954,13 +953,12 @@ class SkillOptimizerAdapter:
 
     propose_new_texts = None
 
-    def __init__(self, skill_name, skill_dir, project_root, optimizer_config,
+    def __init__(self, skill_name, project_root, optimizer_config,
                  ae_weights, dimension_defs, scored_dims, judge_config,
                  scoring_cfg, tracking_uri, experiment_name,
                  original_skill, eval_expected_findings,
                  verbose=True):
         self.skill_name = skill_name
-        self.skill_dir = skill_dir
         self.project_root = project_root
         self.optimizer_config = optimizer_config
         self.ae_weights = ae_weights
@@ -1005,7 +1003,6 @@ class SkillOptimizerAdapter:
         trial_results = _run_trials(
             candidate_skill_md=skill_md,
             skill_name=self.skill_name,
-            skill_dir=self.skill_dir,
             project_root=self.project_root,
             config=eval_config,
             verbose=self.verbose,
@@ -1015,7 +1012,7 @@ class SkillOptimizerAdapter:
         trials_dir_cfg = self.optimizer_config.get("paths", {}).get(
             "trials_dir", "/tmp/skill-optimizer/trials")
 
-        composite, feedback_text, scores_data = _score_trials(
+        _, feedback_text, scores_data = _score_trials(
             trial_results, self.ae_weights,
             task_suite=batch,
             verbose=self.verbose,
@@ -1147,18 +1144,19 @@ class SkillOptimizerAdapter:
         if "skill_md" not in components_to_update:
             return {}
 
+        skill_md = candidate.get("skill_md", "")
+        skill_sections = self._extract_sections(skill_md)
+
         records = []
         for traj in (eval_batch.trajectories or []):
             dims = traj.get("dimension_scores", {})
             sorted_dims = sorted(dims.items(), key=lambda x: x[1]) if dims else []
 
-            # Per-dimension breakdown
             dim_lines = []
             for dim, score in sorted_dims:
                 level = "CRITICAL" if score < 2.0 else "WEAK" if score < 3.0 else "OK" if score < 4.0 else "GOOD"
                 dim_lines.append(f"  {dim}: {score:.1f}/5.0 [{level}]")
 
-            # Expected findings match
             findings = traj.get("expected_findings", [])
             findings_section = ""
             if findings:
@@ -1168,11 +1166,20 @@ class SkillOptimizerAdapter:
                     + "\nThe skill should guide the agent to find ALL of these."
                 )
 
+            weak_dims = [(d, s) for d, s in sorted_dims if s < 3.0]
+            relevant_sections = self._map_dims_to_sections(weak_dims, skill_sections)
+
             feedback_parts = [
                 f"Overall score: {traj.get('blended_score', 0):.3f}",
                 "Dimension breakdown:",
                 "\n".join(dim_lines),
             ]
+
+            if relevant_sections:
+                feedback_parts.append("\nSkill sections most relevant to weak dimensions:")
+                for dim_name, section_header in relevant_sections:
+                    feedback_parts.append(f"  {dim_name} → {section_header}")
+
             if traj.get("justification"):
                 feedback_parts.append(f"\nJudge feedback: {traj['justification']}")
             if findings_section:
@@ -1203,6 +1210,53 @@ class SkillOptimizerAdapter:
 
         return {"skill_md": records}
 
+    @staticmethod
+    def _extract_sections(skill_md: str) -> list[tuple[str, str]]:
+        sections = []
+        current_header = ""
+        current_lines = []
+        for line in skill_md.split("\n"):
+            if line.startswith("## ") and not line.startswith("### "):
+                if current_header:
+                    sections.append((current_header, "\n".join(current_lines)))
+                current_header = line
+                current_lines = []
+            else:
+                current_lines.append(line)
+        if current_header:
+            sections.append((current_header, "\n".join(current_lines)))
+        return sections
+
+    @staticmethod
+    def _map_dims_to_sections(
+        weak_dims: list[tuple[str, float]],
+        sections: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        dim_keywords = {
+            "task_completion": ["workflow", "steps", "checklist", "output", "report", "deliverable"],
+            "correctness": ["root cause", "diagnosis", "evidence", "findings", "correlation"],
+            "reasoning_quality": ["triage", "logic", "decision", "prioriti", "symptom"],
+            "tool_mastery": ["omc", "command", "tool", "script", "kubectl", "oc "],
+            "efficiency": ["focus", "redundant", "unnecessary", "targeted", "scope"],
+            "communication": ["report", "format", "template", "structure", "section", "summary"],
+        }
+        results = []
+        for dim_name, _ in weak_dims:
+            keywords = dim_keywords.get(dim_name, [])
+            if not keywords or not sections:
+                continue
+            best_section = ""
+            best_score = 0
+            for header, content in sections:
+                combined = (header + " " + content).lower()
+                hits = sum(1 for kw in keywords if kw in combined)
+                if hits > best_score:
+                    best_score = hits
+                    best_section = header
+            if best_section and best_score > 0:
+                results.append((dim_name, best_section))
+        return results
+
 
 # ============================================================================
 # Main Optimization Pipeline
@@ -1213,7 +1267,6 @@ def optimize_skill_with_evals(
     evals_path: Path = None,
     output_path: Path = None,
     max_iterations: int = None,
-    dry_run: bool = False,
     verbose: bool = True,
     config_path: Path = None,
     project_root: Path = None,
@@ -1336,11 +1389,6 @@ def optimize_skill_with_evals(
             findings = len(ec.get("expected_findings", []))
             print(f"  {ec.get('name')}: {findings} expected findings")
 
-    if dry_run:
-        if verbose:
-            print("\nDry run complete.")
-        return {"skill_name": skill_name_from_dir, "evals": evals_data, "dry_run": True}
-
     # ==================================================================
     # Phase 2: Iterative Optimization with Real Execution Metric
     # ==================================================================
@@ -1367,16 +1415,7 @@ def optimize_skill_with_evals(
     if config_path:
         optimizer_config["_config_path"] = str(config_path)
 
-    # Determine skill directory for skill file swapping
     skill_name = skill_name_from_dir
-    runner_cfg = optimizer_config.get("runner", {})
-    skill_dir_rel = runner_cfg.get("skill_dir", ".claude/skills")
-    if project_root:
-        real_skill_dir = project_root / skill_dir_rel / skill_name
-        if not real_skill_dir.exists():
-            real_skill_dir = skill_path
-    else:
-        real_skill_dir = skill_path
 
     # Split task_suite into train/test
     all_tasks = optimizer_config.get("task_suite", [])
@@ -1409,7 +1448,6 @@ def optimize_skill_with_evals(
 
     adapter = SkillOptimizerAdapter(
         skill_name=skill_name,
-        skill_dir=real_skill_dir,
         project_root=project_root,
         optimizer_config=optimizer_config,
         ae_weights=ae_weights,
@@ -1599,14 +1637,13 @@ def main():
     p.add_argument("-o", "--output", type=Path, help="Output directory for optimized skill")
     p.add_argument("--evals", type=Path, help="Path to evals.json with test cases")
     p.add_argument("--max-iterations", type=int, default=None, help="Number of GEPA reflect-mutate-check cycles (default: from config or 6)")
-    p.add_argument("--dry-run", action="store_true", help="Phase 1 only")
     p.add_argument("--config", type=Path, help="Path to skill-optimizer config.yaml")
     p.add_argument("--project-root", type=Path, help="Project root directory")
     p.add_argument("-q", "--quiet", action="store_true")
 
     args = p.parse_args()
 
-    if args.output is None and not args.dry_run:
+    if args.output is None:
         args.output = Path(f"{args.skill_path}_Optimized")
 
     if args.evals is None:
@@ -1631,13 +1668,12 @@ def main():
             evals_path=args.evals,
             output_path=args.output,
             max_iterations=args.max_iterations,
-            dry_run=args.dry_run,
             verbose=not args.quiet,
             config_path=args.config,
             project_root=args.project_root,
         )
 
-        if not args.quiet and not args.dry_run:
+        if not args.quiet:
             print("\n" + "=" * 60)
             print("Optimization complete!")
             print(f"  Reduction:  {result['reduction_percent']:.1f}%")
