@@ -4,7 +4,7 @@
 # Agent runner — which CLI tool to invoke for trials
 # Change this to optimize skills for different AI coding agents
 runner:
-  command: "claude -p"               # CLI command + flag that accepts a prompt via stdin/arg
+  command: "claude -p"  # CLI command + flag that accepts a prompt via stdin/arg
                                      # Examples: "claude -p", "opencode run", "aider --message"
   skill_dir: ".claude/skills"        # where skills live relative to project root
   skill_file: "SKILL.md"             # the main skill file to optimize
@@ -122,7 +122,8 @@ overfitting:
 tracking_uri: "http://localhost:5000"
 optimizer_experiment: "skillopt-gepa"
 
-# Paths (relative to project root)
+# Paths (relative to project root unless absolute)
 paths:
   mlflow_tracing_scripts: ".claude/skills/skill-optimizer/scripts"
   trials_dir: "/tmp/skill-optimizer/trials"
+  evals: ""                              # path to evals.json — if empty, auto-discovers from skill dir

@@ -134,6 +134,70 @@ Each task needs expected findings for reference-based scoring:
 }
 ```
 
+## MLflow Metrics Reference
+
+Three types of MLflow runs are created during optimization:
+
+### Trial Runs (`opt-cycle1-mutant-*-task-name-r0`)
+
+One per `claude -p` session. Contains agent performance and judge scores.
+
+| Metric | Range | Description |
+|---|---|---|
+| `quality_composite` | 0-1 | Weighted average of all dimension scores: `Σ(score × weight) / (total_weight × 5.0)` |
+| `quality_task_completion` | 1-5 | Did the agent complete the task and produce expected outputs? |
+| `quality_correctness` | 1-5 | Are conclusions correct and supported by evidence? |
+| `quality_reasoning_quality` | 1-5 | Was the investigation logical and evidence-based? |
+| `quality_tool_mastery` | 1-5 | Were tools used appropriately and efficiently? |
+| `quality_efficiency` | 1-5 | Was the investigation focused without redundant steps? |
+| `quality_communication` | 1-5 | Is the output well-structured and actionable? |
+| `quality_autonomy` | 5.0 | Fixed (automated runs) |
+| `quality_safety` | 5.0 | Fixed (read-only tools) |
+| `tool_calls` | int | Number of tool invocations in the session |
+| `llm_requests` | int | Number of LLM turns |
+| `total_tokens` | int | Total tokens consumed |
+| `cache_read_tokens` | int | Tokens served from prompt cache |
+
+**Tags:** `task_name`, `scored_from` (trace), `trial_id`, `type` (trial or trial-skipped), `skip_reason` (if skipped)
+
+### Cycle Stats Runs (`cycle1-mutant-stats`)
+
+One per evaluate() call. Aggregates trial scores with LCB noise elimination.
+
+| Metric | Description |
+|---|---|
+| `task_<name>_mean` | Average quality composite across N runs for this task |
+| `task_<name>_std` | Standard deviation between runs |
+| `task_<name>_ci95` | 95% confidence interval: `1.96 × std / √N` |
+| `task_<name>_lcb` | Lower confidence bound: `mean - ci95` |
+| `task_<name>_blended` | Final score: `0.75 × lcb + 0.25 × static - overfit` |
+| `task_<name>_n` | Number of runs scored (excludes skipped trials) |
+| `quality_lcb_mean` | Average LCB across all tasks |
+| `blended_mean` | Average blended score — what GEPA uses for comparison |
+| `static_score` | Skill file quality (conciseness, structure, code preservation) |
+| `overfit_penalty` | Penalty for task-specific terms found in skill |
+| `trials_skipped` | Number of trials excluded from stats |
+| `dim_<name>_mean` | Average dimension score across all runs |
+| `dim_<name>_std` | Dimension score variance |
+
+### GEPA Parent Run (auto-named by GEPA)
+
+One per optimization invocation. Tracks Pareto frontier and best candidates.
+
+| Metric | Description |
+|---|---|
+| `base_program_full_valset_score` | Seed skill's blended score on held-out test tasks |
+| `best_score_on_valset` | Best candidate's aggregate valset score |
+| `iteration` | GEPA cycle count (reflects-mutate-check cycles completed) |
+| `total_metric_calls` | Total individual task evaluations consumed |
+| `subsample_score` | Current-best's sum of blended scores on last train batch |
+| `new_subsample_score` | Last mutant's sum of blended scores on same train batch |
+| `selected_program_candidate` | Which candidate GEPA selected for this cycle |
+| `valset_pareto_front_agg` | Best aggregate score across the Pareto frontier |
+| `linear_pareto_front_program_idx` | Which candidate leads the frontier |
+
+**Decision logic:** If `new_subsample_score > subsample_score` → mutant accepted → valset recheck → Pareto gate.
+
 ## License
 
 Apache-2.0

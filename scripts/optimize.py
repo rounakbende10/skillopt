@@ -91,9 +91,10 @@ def _run_trials(
     config: dict,
     verbose: bool = True,
     eval_num: int = 0,
+    variant_label: str = "",
 ) -> list[dict]:
     """Swap SKILL.md, run all dumps in parallel, return trial results."""
-    variant_id = f"gepa-iter{eval_num}-{uuid.uuid4().hex[:8]}"
+    variant_id = variant_label or f"eval{eval_num}-{uuid.uuid4().hex[:8]}"
     variant_dir = Path(f"/tmp/skill-optimizer/gepa-candidates/{variant_id}")
     variant_dir.mkdir(parents=True, exist_ok=True)
     runner_cfg = config.get("runner", {})
@@ -988,6 +989,29 @@ class SkillOptimizerAdapter:
 
         self.eval_counter += 1
         skill_md = candidate["skill_md"]
+        is_original = (skill_md == self.original_skill)
+
+        # Detect phase for clear naming
+        train_names = {t["name"] for t in self.optimizer_config.get("task_suite", [])
+                       if t.get("split", "train") == "train"}
+        batch_names = {t["name"] for t in batch}
+        is_train = bool(batch_names & train_names)
+
+        if is_original and self.eval_counter == 1:
+            phase = "seed-valset"
+        elif is_original and is_train:
+            if not hasattr(self, '_cycle'):
+                self._cycle = 0
+            self._cycle += 1
+            phase = f"cycle{self._cycle}-baseline"
+        elif not is_original and is_train:
+            phase = f"cycle{self._cycle}-mutant"
+        elif not is_original and not is_train:
+            phase = f"cycle{self._cycle}-valset-recheck"
+        else:
+            phase = f"eval{self.eval_counter}"
+
+        variant_label = f"{phase}-{uuid.uuid4().hex[:6]}"
 
         trials_base = Path(self.optimizer_config.get("paths", {}).get(
             "trials_dir", "/tmp/skill-optimizer/trials"))
@@ -996,9 +1020,11 @@ class SkillOptimizerAdapter:
 
         eval_config = dict(self.optimizer_config)
         eval_config["task_suite"] = batch
-        # N=2 for train reflection (faster), N=3 for val acceptance (more reliable)
         if capture_traces:
             eval_config.setdefault("optimization", {})["runs_per_task"] = 2
+
+        if self.verbose:
+            print(f"    [{phase}] eval {self.eval_counter}")
 
         trial_results = _run_trials(
             candidate_skill_md=skill_md,
@@ -1007,6 +1033,7 @@ class SkillOptimizerAdapter:
             config=eval_config,
             verbose=self.verbose,
             eval_num=self.eval_counter,
+            variant_label=variant_label,
         )
 
         trials_dir_cfg = self.optimizer_config.get("paths", {}).get(
@@ -1080,7 +1107,7 @@ class SkillOptimizerAdapter:
                 exp = client.get_experiment_by_name(self.experiment_name)
                 if exp:
                     run = client.create_run(exp.experiment_id,
-                        run_name=f"gepa-eval-{self.eval_counter}-stats")
+                        run_name=f"{phase}-stats")
                     rid = run.info.run_id
                     client.set_tag(rid, "type", "gepa-eval-stats")
                     client.set_tag(rid, "eval_num", str(self.eval_counter))
@@ -1473,7 +1500,9 @@ def optimize_skill_with_evals(
     val_size = len(valset) if valset else len(trainset)
     if max_iterations is None:
         max_iterations = skillopt_cfg.get("max_iterations", 6)
-    gepa_max_metric_calls = max_iterations * (2 * minibatch_size + val_size) + val_size
+
+    def _stop_after_iterations(gepa_state):
+        return gepa_state.i >= max_iterations
 
     # Build reflection prompt template with reference context + domain constraints
     ref_context_truncated = reference_context if reference_context else ""
@@ -1502,7 +1531,7 @@ def optimize_skill_with_evals(
 
     if verbose:
         print(f"Running GEPA optimization with {reflection_lm_model}...")
-        print(f"  Max iterations: {max_iterations} ({gepa_max_metric_calls} metric calls)")
+        print(f"  Max iterations: {max_iterations} (exact, via stop_callback)")
         print(f"  Reflection minibatch: {minibatch_size}")
         print(f"  Train tasks: {len(trainset)}, Val tasks: {val_size}")
         print(f"  Judge model: {judge_config.get('model', 'openai/gpt-4o')}")
@@ -1519,7 +1548,7 @@ def optimize_skill_with_evals(
         skip_perfect_score=skillopt_cfg.get("skip_perfect_score", True),
         reflection_minibatch_size=minibatch_size,
         perfect_score=1.0,
-        max_metric_calls=gepa_max_metric_calls,
+        stop_callbacks=_stop_after_iterations,
         reflection_prompt_template=reflection_template,
         use_mlflow=bool(tracking_uri and not tracking_uri.startswith("sqlite:")),
         mlflow_tracking_uri=tracking_uri if tracking_uri else None,
@@ -1646,6 +1675,14 @@ def main():
     if args.output is None:
         args.output = Path(f"{args.skill_path}_Optimized")
 
+    if args.evals is None and args.config:
+        cfg = yaml.safe_load(open(args.config)) or {}
+        config_evals = cfg.get("paths", {}).get("evals", "")
+        if config_evals:
+            args.evals = Path(config_evals)
+            if not args.evals.is_absolute() and args.project_root:
+                args.evals = args.project_root / args.evals
+
     if args.evals is None:
         candidates = [
             args.skill_path / "evals.json",
@@ -1659,7 +1696,7 @@ def main():
                 break
 
     if args.evals is None:
-        print("Error: No evals.json found. Provide --evals <path>", file=sys.stderr)
+        print("Error: No evals.json found. Set paths.evals in config or provide --evals <path>", file=sys.stderr)
         return 1
 
     try:
