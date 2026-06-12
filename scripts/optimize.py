@@ -911,31 +911,40 @@ def static_analysis_score(optimized: str, original: str, detailed: bool = False)
     filler_phrases = [
         'make sure to', 'ensure that', "don't forget to", 'remember to',
         'it is important to', 'please note that', 'keep in mind',
+        'it is worth noting', 'be aware that', 'importantly',
+        'note that', 'you should always', 'always make sure', 'do not forget',
     ]
-    filler_count = sum(1 for p in filler_phrases if p.lower() in optimized.lower())
-    sub["conciseness"] = round(max(0, 1 - (filler_count / 5)), 4)
+    lower = optimized.lower()
+    filler_count = sum(lower.count(p) for p in filler_phrases)
+    total_lines = optimized.count('\n') + 1
+    density = filler_count / max(1, total_lines / 100)
+    sub["conciseness"] = round(max(0, 1 - density * 0.15), 4)
 
     orig_len = len(original) if original else 1
     opt_len = len(optimized)
-    reduction = 0.0
-    if opt_len < orig_len:
-        ratio = 1 - (opt_len / orig_len)
-        if ratio < 0.3:
-            reduction = ratio / 0.3
-        elif ratio <= 0.7:
-            reduction = 1.0
-        else:
-            reduction = max(0, 1 - (ratio - 0.7) * 3)
+    ratio = opt_len / orig_len
+    if ratio <= 1.0:
+        shrink = 1 - ratio
+        reduction = 0.5 + min(0.5, shrink / 0.6 * 0.5)
+    else:
+        growth = ratio - 1.0
+        reduction = max(0.3, 0.5 - growth * 0.5)
     sub["reduction"] = round(reduction, 4)
 
     orig_blocks = count_code_blocks(original)
     opt_blocks = count_code_blocks(optimized)
-    sub["code_preserved"] = round(min(1.0, opt_blocks / orig_blocks) if orig_blocks > 0 else 1.0, 4)
+    block_ratio = opt_blocks / orig_blocks if orig_blocks > 0 else 1.0
+    if block_ratio <= 1.2:
+        sub["code_preserved"] = round(min(1.0, block_ratio), 4)
+    else:
+        sub["code_preserved"] = round(max(0.3, 1.0 - (block_ratio - 1.2) * 1.5), 4)
 
     has_frontmatter = optimized.strip().startswith('---')
-    has_sections = '## ' in optimized
-    has_code = '```' in optimized
-    structure = (0.4 if has_frontmatter else 0) + (0.3 if has_sections else 0) + (0.3 if has_code else 0)
+    section_count = optimized.count('\n## ')
+    block_count = len(re.findall(r'```', optimized)) // 2
+    structure = ((0.3 if has_frontmatter else 0)
+                 + min(1.0, section_count / 5) * 0.4
+                 + min(1.0, block_count / 8) * 0.3)
     sub["structure"] = round(structure, 4)
 
     score = 0.30 * sub["conciseness"] + 0.25 * sub["reduction"] + 0.25 * sub["code_preserved"] + 0.20 * sub["structure"]
@@ -1212,10 +1221,10 @@ class SkillOptimizerAdapter:
                 for comp, val in sorted(sb.items(), key=lambda x: x[1]):
                     level = "CRITICAL" if val < 0.3 else "WEAK" if val < 0.6 else "OK" if val < 0.8 else "GOOD"
                     hint = {
-                        "conciseness": "remove filler phrases like 'make sure to', 'ensure that', 'remember to'",
-                        "reduction": "skill is too long — remove redundant explanations and verbose sections",
-                        "code_preserved": "keep all code blocks and command examples",
-                        "structure": "maintain frontmatter (---), section headers (##), and code blocks",
+                        "conciseness": "remove filler phrases — each occurrence is penalized",
+                        "reduction": "skill length vs original — growth is acceptable, aggressive compression not required",
+                        "code_preserved": "keep code blocks; avoid adding unnecessary ones",
+                        "structure": "use multiple ## sections and code blocks for well-organized content",
                     }.get(comp, "")
                     static_lines.append(f"  {comp}: {val:.2f} [{level}]" + (f" — {hint}" if hint and level in ("CRITICAL", "WEAK") else ""))
                 feedback_parts.append("\nSkill file quality breakdown (25% of score):")
