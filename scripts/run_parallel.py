@@ -133,8 +133,9 @@ def main():
     print(f"Variant: {variant_name} (swapped SKILL.md)")
     print(f"{'='*60}")
     runs_per_task = int(config.get("optimization", {}).get("runs_per_task", 1))
+    max_parallel = int(config.get("optimization", {}).get("max_parallel", 6))
     total_trials = len(tasks) * runs_per_task
-    print(f"Launching {total_trials} trials ({len(tasks)} tasks × {runs_per_task} runs) in parallel...")
+    print(f"Launching {total_trials} trials ({len(tasks)} tasks × {runs_per_task} runs), max {max_parallel} parallel...")
 
     try:
         trial_args = []
@@ -149,7 +150,7 @@ def main():
                 ))
 
         results = []
-        with ProcessPoolExecutor(max_workers=min(len(trial_args), 6)) as executor:
+        with ProcessPoolExecutor(max_workers=min(len(trial_args), max_parallel)) as executor:
             futures = {executor.submit(run_single_trial, a): a[0] for a in trial_args}
             for future in as_completed(futures):
                 try:

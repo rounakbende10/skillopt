@@ -4,7 +4,7 @@
 # Agent runner — which CLI tool to invoke for trials
 # Change this to optimize skills for different AI coding agents
 runner:
-  command: "claude -p"  # CLI command + flag that accepts a prompt via stdin/arg
+  command: "claude -p --model claude-opus-4-6"  # CLI command + flag that accepts a prompt via stdin/arg
                                      # Examples: "claude -p", "opencode run", "aider --message"
   skill_dir: ".claude/skills"        # where skills live relative to project root
   skill_file: "SKILL.md"             # the main skill file to optimize
@@ -15,28 +15,29 @@ runner:
 optimization:
   trial_timeout: 1800                 # 30 min per trial
   runs_per_task: 2                    # N runs per task for statistical significance
+  max_parallel: 4                    # max concurrent claude -p processes per eval batch
 
 # GEPA configuration — reflection LM + evolution parameters
 skillopt:
   model: "vertex_ai/claude-opus-4-6"     # reflection LM (via Vertex AI)
   max_iterations: 3                       # number of GEPA reflect-mutate-check cycles
-  vertex_project: "YOUR_VERTEX_PROJECT"
+  vertex_project: "itpc-gcp-octo-eng-claude"
   vertex_location: "global"
   max_tokens: 8192                       # max tokens for reflection LM responses
   reflection_minibatch_size: 2           # train tasks per reflection batch
   skip_perfect_score: true               # stop early if score = 1.0
   pass_traces_to_reflection: true        # include OTEL trace conversations in reflection feedback
 
-# Scoring: 75% agent-eval (LLM judge) + 25% static analysis - overfit penalty
+# Scoring: 70% agent-eval (LLM judge) + 30% static analysis - overfit penalty
 scoring:
-  quality_weight: 0.75                   # weight for LLM-judged output quality
-  static_weight: 0.25                    # weight for skill file quality (conciseness, structure)
+  quality_weight: 0.70                   # weight for LLM-judged output quality
+  static_weight: 0.30                    # weight for skill file quality (conciseness, structure)
   overfit_penalty_per_term: 0.01         # penalty per dump-specific term found in skill
   overfit_penalty_max: 0.15              # maximum total overfit penalty
 
 # LLM judge configuration (any litellm-supported model)
 judge:
-  model: "openai/gpt-4o"
+  model: "openai/gpt-5.4-mini"
 
 # Quality dimensions — scored by LLM judge on agent output
 # weight: relative importance in composite score
@@ -120,7 +121,7 @@ overfitting:
 
 # MLflow connection
 tracking_uri: "http://localhost:5000"
-optimizer_experiment: "skillopt-gepa"
+optimizer_experiment: "skillopt-gepa-mustgather-test11 "
 
 # Paths (relative to project root unless absolute)
 paths:

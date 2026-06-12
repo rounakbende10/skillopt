@@ -989,7 +989,6 @@ class SkillOptimizerAdapter:
 
         self.eval_counter += 1
         skill_md = candidate["skill_md"]
-        is_original = (skill_md == self.original_skill)
 
         # Detect phase for clear naming
         train_names = {t["name"] for t in self.optimizer_config.get("task_suite", [])
@@ -997,16 +996,20 @@ class SkillOptimizerAdapter:
         batch_names = {t["name"] for t in batch}
         is_train = bool(batch_names & train_names)
 
-        if is_original and self.eval_counter == 1:
+        if not hasattr(self, '_cycle'):
+            self._cycle = 0
+            self._awaiting_mutant = False
+
+        if self.eval_counter == 1 and not is_train:
             phase = "seed-valset"
-        elif is_original and is_train:
-            if not hasattr(self, '_cycle'):
-                self._cycle = 0
+        elif is_train and not self._awaiting_mutant:
             self._cycle += 1
+            self._awaiting_mutant = True
             phase = f"cycle{self._cycle}-baseline"
-        elif not is_original and is_train:
+        elif is_train and self._awaiting_mutant:
+            self._awaiting_mutant = False
             phase = f"cycle{self._cycle}-mutant"
-        elif not is_original and not is_train:
+        elif not is_train:
             phase = f"cycle{self._cycle}-valset-recheck"
         else:
             phase = f"eval{self.eval_counter}"
@@ -1052,7 +1055,7 @@ class SkillOptimizerAdapter:
             expected_findings=self.eval_expected_findings,
         )
 
-        static, _ = static_analysis_score(skill_md, self.original_skill, detailed=True)
+        static, static_breakdown = static_analysis_score(skill_md, self.original_skill, detailed=True)
         overfit_count = sum(1 for t in self.overfit_terms if t.lower() in skill_md.lower())
         overfit_penalty = min(self.overfit_max, overfit_count * self.overfit_per_term)
 
@@ -1087,6 +1090,7 @@ class SkillOptimizerAdapter:
                     "justification": task_justifs[0] if task_justifs else "",
                     "expected_findings": self.eval_expected_findings.get(task_name, []),
                     "feedback_text": feedback_text,
+                    "static_breakdown": static_breakdown,
                 }
                 if self.pass_traces:
                     task_convs = conversations.get(task_name, [])
@@ -1197,24 +1201,42 @@ class SkillOptimizerAdapter:
             relevant_sections = self._map_dims_to_sections(weak_dims, skill_sections)
 
             feedback_parts = [
-                f"Overall score: {traj.get('blended_score', 0):.3f}",
-                "Dimension breakdown:",
+                f"Overall score: {traj.get('blended_score', 0):.3f} ({int(self.quality_weight*100)}% quality + {int(self.static_weight*100)}% static)",
+                "Quality dimension breakdown:",
                 "\n".join(dim_lines),
             ]
+
+            sb = traj.get("static_breakdown", {})
+            if sb:
+                static_lines = []
+                for comp, val in sorted(sb.items(), key=lambda x: x[1]):
+                    level = "CRITICAL" if val < 0.3 else "WEAK" if val < 0.6 else "OK" if val < 0.8 else "GOOD"
+                    hint = {
+                        "conciseness": "remove filler phrases like 'make sure to', 'ensure that', 'remember to'",
+                        "reduction": "skill is too long — remove redundant explanations and verbose sections",
+                        "code_preserved": "keep all code blocks and command examples",
+                        "structure": "maintain frontmatter (---), section headers (##), and code blocks",
+                    }.get(comp, "")
+                    static_lines.append(f"  {comp}: {val:.2f} [{level}]" + (f" — {hint}" if hint and level in ("CRITICAL", "WEAK") else ""))
+                feedback_parts.append("\nSkill file quality breakdown (25% of score):")
+                feedback_parts.extend(static_lines)
 
             if relevant_sections:
                 feedback_parts.append("\nSkill sections most relevant to weak dimensions:")
                 for dim_name, section_header in relevant_sections:
                     feedback_parts.append(f"  {dim_name} → {section_header}")
 
-            if traj.get("justification"):
-                feedback_parts.append(f"\nJudge feedback: {traj['justification']}")
+            # Judge justification disabled — reflection LM has full traces and can derive insights directly
+            # if traj.get("justification"):
+            #     feedback_parts.append(f"\nJudge feedback: {traj['justification']}")
             if findings_section:
                 feedback_parts.append(findings_section)
+            qw = int(self.quality_weight * 100)
+            sw = int(self.static_weight * 100)
             feedback_parts.append(
-                "\nImprove the SKILL.md to address dimensions marked CRITICAL and WEAK. "
-                "Add specific diagnostic steps, omc commands, and decision logic. "
-                "Changes must generalize to unseen cluster issues.")
+                f"\nImprove the SKILL.md to address ALL areas marked CRITICAL and WEAK — "
+                f"both quality dimensions ({qw}% of score) and skill file quality ({sw}% of score). "
+                f"Changes must generalize to unseen cluster issues.")
 
             if traj.get("trace_conversations"):
                 trace_section = "\n\nAGENT INVESTIGATION TRACES (from real execution):\n"
@@ -1502,7 +1524,7 @@ def optimize_skill_with_evals(
         max_iterations = skillopt_cfg.get("max_iterations", 6)
 
     def _stop_after_iterations(gepa_state):
-        return gepa_state.i >= max_iterations
+        return gepa_state.i >= max_iterations - 1
 
     # Build reflection prompt template with reference context + domain constraints
     ref_context_truncated = reference_context if reference_context else ""
